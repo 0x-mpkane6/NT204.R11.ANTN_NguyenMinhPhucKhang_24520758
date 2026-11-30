@@ -1,4 +1,4 @@
-# NT204 — Hệ thống phát hiện xâm nhập (IDS)
+# NT204 - Hệ thống tìm kiếm, phát hiện và ngăn ngừa xâm nhập
 
 - **Sinh viên:** Nguyễn Minh Phúc Khang
 - **MSSV:** 24520758
@@ -86,7 +86,7 @@ Tài liệu chi tiết từng module: [Decoder](src/decoder/README.md), [Preproc
 
 ## Khai báo sử dụng AI
 
-**Công cụ:** OpenAI Codex.
+**Công cụ:** GPT Sol 5.6, Deepseek-V4-Pro.
 
 | Task | AI hỗ trợ |
 |---|---|
@@ -96,4 +96,4 @@ Tài liệu chi tiết từng module: [Decoder](src/decoder/README.md), [Preproc
 | Bài 4 | Alert Module (config, manager, repository, exporter), Report Module (generator, text/JSON), tích hợp CLI |
 | Kiểm thử & tài liệu | Script test, bảng đối chiếu testcase, README |
 
-Người thực hành đã rà soát, hiểu và giải thích được mã nguồn; kết quả đã được người thực hành kiểm tra lại trước khi commit.
+> Người thực hành đã rà soát, hiểu và giải thích được mã nguồn; kết quả đã được người thực hành kiểm tra lại trước khi commit.
