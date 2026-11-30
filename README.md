@@ -4,7 +4,7 @@
 - **MSSV:** 24520758
 - **Lớp:** NT204.R11.ANTN
 
-Repository chứa các bài tập phát triển từng phần của hệ thống IDS bằng Python. Hiện hỗ trợ thu thập packet, phân tích giao thức, giải mã nội dung, chuẩn hóa event, theo dõi flow hai chiều và phát hiện dấu hiệu bằng signature/rule. Core Engine hỗ trợ một tập con cú pháp Snort; chưa có Feature Extractor hoặc cơ chế ngăn chặn traffic.
+Repository chứa các bài tập phát triển từng phần của hệ thống IDS bằng Python. Hiện hỗ trợ thu thập packet, phân tích giao thức, giải mã nội dung, chuẩn hóa event, theo dõi flow hai chiều, phát hiện dấu hiệu bằng signature/rule và chuyển Detection Event thành cảnh báo (Alert) với báo cáo thống kê (Report). Core Engine hỗ trợ một tập con cú pháp Snort; chưa có Feature Extractor hoặc cơ chế ngăn chặn traffic.
 
 ## Tổng quan chức năng
 
@@ -13,6 +13,7 @@ Repository chứa các bài tập phát triển từng phần của hệ thống
 | **Bài 1** | Packet Capture & Parser | Live capture/PCAP, IPv4, TCP, UDP, HTTP/1.x, DNS, SMTP, timestamp và JSONL |
 | **Bài 2** | Decoder, Preprocessor & Flow/Connection Tracker | Giải mã application, kiểm tra/chuẩn hóa event, flow hai chiều, TCP state, timeout và thống kê |
 | **Bài 3** | Core Engine & Snort Rule Matching | Loader, Parser/Validator, Repository/Indexer, Matcher, Evaluator và Detection Event |
+| **Bài 4** | Alert & Report | Alert Manager (severity, filter, aggregation), Alert Repository, Report Generator text/JSON |
 
 Hai chế độ live capture và đọc PCAP sử dụng chung pipeline:
 
@@ -22,6 +23,12 @@ Capture / PCAP → Parser → Decoder → Preprocessor → Flow Tracker → Core
                                                 Flow JSONL      Detection JSONL
                                                                       │
                                                             Event JSONL + terminal
+                                                                      │
+                                                          Alert Manager (validate, severity, filter, aggregate)
+                                                                      │
+                                                              Alert Repository JSONL
+                                                                      │
+                                                              Report Generator (text + JSON)
 
 .rules → Loader → Parser/Validator → Repository/Indexer
                                           ↓
@@ -33,6 +40,8 @@ Capture / PCAP → Parser → Decoder → Preprocessor → Flow Tracker → Core
 - Preprocessor giữ bản chuẩn hóa riêng trong `normalized`, kèm status và action.
 - Tracker gắn flow_id/direction, client/server và nguồn suy luận established, đếm packet/byte/flags và xuất flow khi đóng, hết hạn hoặc kết thúc capture.
 - Core Engine nạp rule một lần, lọc candidates theo header, kiểm tra flow/flags/dsize/content và cho phép nhiều rule cùng match một event. Event có evaluation status/diagnostics; detection giữ SID và vị trí content match.
+- Alert Module nhận Detection Event, chuẩn hóa thành Alert Object, map priority → severity qua cấu hình, lọc theo severity/SID/IP/protocol và gom nhóm theo `(sid, src_ip, dst_ip)` trong aggregation window; alert giữ `first_seen`, `last_seen` và `count`.
+- Report Module chỉ đọc Alert Repository và sinh báo cáo text + JSON: tổng quan, phân bố severity, Top-N SID/IP, thống kê protocol và alerts theo giờ/phút.
 
 ## Cấu trúc repository
 
@@ -46,6 +55,8 @@ src/
 ├── preprocessor/               Validation, normalization, policy keep/drop
 ├── flow/                       Flow hai chiều, TCP state, timeout, counters
 ├── engine/                     Context, rule loader/parser/indexer, matcher/evaluator/detection
+├── alert/                      Alert Manager, config severity/filter/aggregation, repository, exporter
+├── report/                     Report Generator thống kê cảnh báo, text + JSON
 └── logging/                    JSONL writer
 TEST/
 ├── README.md                   Chỉ mục kiểm thử
@@ -58,6 +69,7 @@ TEST/
 │   ├── README.md               Bảng đối chiếu T01–T14
 │   └── result/                 Báo cáo pytest TXT/XML
 ├── BT3/                        Script, bảng 14 testcase và result/ của bài 3
+├── BT4/                        Script, bảng 14 testcase và result/ của bài 4
 └── legacy-results/             Báo cáo cũ, không phải kết quả mới nhất
 rules/
 └── local.rules                 Signature demo, mặc định được nạp khi chạy
@@ -66,7 +78,7 @@ pcap/
 output/                         Event/flow/detection JSONL sinh khi chạy, không commit
 ```
 
-Tài liệu chi tiết: [Decoder](src/decoder/README.md), [Preprocessor](src/preprocessor/README.md), [Flow Tracker](src/flow/README.md), [Core Engine](src/engine/README.md), [Rule mẫu](rules/README.md).
+Tài liệu chi tiết: [Decoder](src/decoder/README.md), [Preprocessor](src/preprocessor/README.md), [Flow Tracker](src/flow/README.md), [Core Engine](src/engine/README.md), [Alert Module](src/alert/README.md), [Report Module](src/report/README.md), [Rule mẫu](rules/README.md).
 
 ## 1. Dựng môi trường
 
@@ -103,13 +115,23 @@ Xem hướng dẫn CLI:
 | `--disable-sid` | SID dương, có thể lặp | Tắt rule; ưu tiên hơn enable |
 | `--enable-sid` | SID dương, có thể lặp | Chỉ cho phép các SID được chỉ định; không truyền thì không giới hạn |
 | `--detection-output` | Đường dẫn `.jsonl` | File detection; mặc định cùng mốc tên event, tiền tố `detections_` |
+| `--alert-output` | Đường dẫn `.jsonl` | File alert; mặc định cùng mốc tên detection, tiền tố `alerts_` |
+| `--min-severity` | `LOW`/`MEDIUM`/`HIGH`/`CRITICAL` | Loại alert dưới mức này; mặc định không lọc |
+| `--aggregation-window` | Số giây dương, hữu hạn | Cửa sổ gom alert; mặc định `60` |
+| `--no-aggregation` | Không có giá trị | Tắt gom nhóm; mỗi detection thành một alert riêng |
+| `--suppress-sid` | SID dương, có thể lặp | Không tạo alert cho SID này; detection vẫn được ghi |
+| `--report` | Không có giá trị | Sinh báo cáo sau khi kết thúc chạy |
+| `--report-output` | Đường dẫn file text | Báo cáo text; JSON ghi cùng tên với đuôi `.json`; mặc định tiền tố `report_` |
+| `--report-from` / `--report-to` | ISO timestamp | Khoảng thời gian báo cáo; mặc định toàn bộ repository |
+| `--top-n` | Số nguyên dương | Giới hạn Top-N của báo cáo; mặc định `10` |
 | `--allow-inferred-established` | Không có giá trị | Cho phép established suy luận khi bắt giữa phiên; mặc định cần handshake đã quan sát |
 
 - Bắt buộc chọn **đúng một** trong `--interface` và `--pcap`; không truyền cả hai.
 - `pcap/test-traffic.pcap` là file mẫu dùng trong hướng dẫn, **không phải giá trị CLI tự chọn** khi bỏ `--pcap`.
 - Timeout là thời gian flow không có packet mới, không phải thời gian tự dừng capture. Khi hết hạn, flow được xuất và xóa khỏi active table.
 - Khi đầy active table, chương trình xuất flow có last_seen cũ nhất để tạo chỗ cho flow mới.
-- Ba đường dẫn output phải khác nhau và không trùng đường dẫn PCAP/rule đầu vào. File chỉ định đã tồn tại sẽ được ghi nối tiếp; muốn tách từng lần chạy thì bỏ các cờ output để dùng tên theo thời gian.
+- Các đường dẫn output (event/flow/detection/alert và report khi bật `--report`) phải khác nhau và không trùng đường dẫn PCAP/rule đầu vào. File chỉ định đã tồn tại sẽ được ghi nối tiếp; muốn tách từng lần chạy thì bỏ các cờ output để dùng tên theo thời gian.
+- Alert chỉ được ghi vào file khi nhóm aggregation đóng (event vượt cửa sổ hoặc kết thúc chạy); console in `[ALERT]` cùng lúc đó. Report sinh từ alert đã lưu nên luôn khớp repository.
 - Decoder có giới hạn API `max_field_bytes`; Preprocessor có API `invalid_policy`/`unsupported_policy`. Các tham số này chưa có cờ CLI riêng.
 
 ## 3. Kiểm tra với traffic realtime
@@ -190,12 +212,14 @@ Nếu clone repo mà thiếu file mẫu, đặt bản capture vào đúng đư�
 
 ## Đọc kết quả output
 
-Mặc định một lần chạy tạo ba file:
+Mặc định một lần chạy tạo ba file (thêm hai file nữa khi dùng `--report`):
 
 ```text
 output/events_HH-MM-SS-microseconds_DD-MM-YYYY.jsonl
 output/flows_HH-MM-SS-microseconds_DD-MM-YYYY.jsonl
 output/detections_HH-MM-SS-microseconds_DD-MM-YYYY.jsonl
+output/alerts_HH-MM-SS-microseconds_DD-MM-YYYY.jsonl
+output/report_*.txt + output/report_*.json (chỉ khi --report)
 ```
 
 **Event JSONL:** mỗi dòng là một event, gồm dữ liệu parser, timestamp, packet_id, decoded, normalized, các trạng thái xử lý và liên kết flow. Event không đủ điều kiện tracking có `flow: null` và `track_reason`.
@@ -203,6 +227,10 @@ output/detections_HH-MM-SS-microseconds_DD-MM-YYYY.jsonl
 **Flow JSONL:** mỗi dòng là bản tổng kết flow được xuất, gồm endpoint A/B, protocol, thời gian, packet/byte counters, TCP flag counters, state và close_reason. File có thể chưa có dòng khi mọi flow vẫn hoạt động; chúng sẽ được xuất khi đóng, timeout, chạm giới hạn hoặc dừng chương trình.
 
 **Detection JSONL:** mỗi dòng là một rule match, có timestamp, packet_id, SID/rev/msg, priority/classtype, 5-tuple, application protocol, flow_id và match_info. Dùng packet_id để nối với event trong cùng phiên và flow_id để nối với flow summary. File rỗng khi không có match là bình thường.
+
+**Alert JSONL:** mỗi dòng là một nhóm alert đã đóng, có alert_id, sid, severity, message, classtype, timestamp/first_seen/last_seen, count, 5-tuple, protocol, application protocol và flow_id. Nhiều detection cùng `(sid, src_ip, dst_ip)` trong cửa sổ gom thành một dòng với `count` tăng dần. File rỗng khi không có detection hoặc toàn bộ bị filter là bình thường.
+
+**Report text/JSON:** báo cáo thống kê khoảng thời gian đã chạy (hoặc khoảng `--report-from`/`--report-to`): tổng alert, tổng event sau aggregation, phân bố severity, Top-N SID/classtype, Top-N source/destination IP, protocol và alerts theo giờ. Hai bản sinh từ cùng dữ liệu nên số liệu nhất quán; báo cáo rỗng khi khoảng không có alert là hợp lệ.
 
 Rule lỗi/unsupported được báo rồi bỏ qua; không có rule active thì cảnh báo và vẫn capture. Matching bị giới hạn/thiếu buffer có thể cho evaluation `partial`, không được coi là bằng chứng traffic an toàn.
 
@@ -222,8 +250,9 @@ Quy ước:
 | Bài 1 | [TEST/BT1](TEST/BT1) | [Báo cáo bài 1](TEST/BT1/README.md) | 54 PASS |
 | Bài 2 | [TEST/BT2](TEST/BT2) | [Báo cáo bài 2 — T01–T14](TEST/BT2/README.md) | 44 PASS |
 | Bài 3 | [TEST/BT3](TEST/BT3) | [Báo cáo bài 3 — 14 testcase](TEST/BT3/README.md) | 88 PASS |
+| Bài 4 | [TEST/BT4](TEST/BT4) | [Báo cáo bài 4 — TC01–TC14](TEST/BT4/README.md) | 67 PASS |
 
-Các con số trên là kết quả lần chạy được lưu trong repo, không tự cập nhật khi sửa code. Theo [lần kiểm tra cuối](TEST/BT3/result/final_audit.txt), tổng cộng **186 test instances**, bao gồm các biến thể parametrize; số này không phải số testcase trong đề.
+Các con số trên là kết quả lần chạy được lưu trong repo, không tự cập nhật khi sửa code. Theo [lần kiểm tra cuối](TEST/BT4/result/regression.txt), tổng cộng **253 test instances**, bao gồm các biến thể parametrize; số này không phải số testcase trong đề.
 
 Chạy từng bài hoặc toàn bộ:
 
@@ -231,19 +260,24 @@ Chạy từng bài hoặc toàn bộ:
 .venv/bin/python -B -m pytest -v TEST/BT1
 .venv/bin/python -B -m pytest -v TEST/BT2
 .venv/bin/python -B -m pytest -v TEST/BT3
-.venv/bin/python -B -m pytest -v TEST/BT1 TEST/BT2 TEST/BT3
+.venv/bin/python -B -m pytest -v TEST/BT4
+.venv/bin/python -B -m pytest -v TEST/BT1 TEST/BT2 TEST/BT3 TEST/BT4
 ```
 
 Tạo lại bằng chứng chạy cho từng bài:
 
 ```bash
-mkdir -p TEST/BT1/result TEST/BT2/result TEST/BT3/result
+mkdir -p TEST/BT1/result TEST/BT2/result TEST/BT3/result TEST/BT4/result
 .venv/bin/python -B -m pytest -v TEST/BT1 \
   --junitxml=TEST/BT1/result/pytest.xml > TEST/BT1/result/pytest.txt 2>&1
 .venv/bin/python -B -m pytest -v TEST/BT2 \
   --junitxml=TEST/BT2/result/pytest.xml > TEST/BT2/result/pytest.txt 2>&1
 .venv/bin/python -B -m pytest -v TEST/BT3 \
   --junitxml=TEST/BT3/result/pytest.xml > TEST/BT3/result/pytest.txt 2>&1
+.venv/bin/python -B -m pytest -v TEST/BT4 \
+  --junitxml=TEST/BT4/result/pytest.xml > TEST/BT4/result/pytest.txt 2>&1
+.venv/bin/python -B -m pytest -q TEST/BT1 TEST/BT2 TEST/BT3 TEST/BT4 \
+  --junitxml=TEST/BT4/result/regression.xml > TEST/BT4/result/regression.txt 2>&1
 ```
 
 - `result/pytest.txt`: báo cáo để đọc trực tiếp.
@@ -267,9 +301,12 @@ Phiên `20-58-02-052410_02-11-2026` ghi 10.103 event, 1 detection SID 100001 (HT
 - Rule mỗi dòng một rule; chỉ hỗ trợ subset đã công bố, chưa pcre, multiline, variables/lists/negation hoặc toàn bộ Snort.
 - Rule protocol ip/any là nhóm chung cho event IPv4 TCP/UDP hiện có; any protocol là mở rộng của project. Chưa hỗ trợ mọi IP protocol.
 - Content tìm theo từng packet, nocase theo ASCII, có giới hạn buffer/search; buffer decoded chọn qua API, chưa có keyword sticky-buffer Snort.
+- Alert aggregation là cửa sổ trượt theo sự kiện, nhóm đóng khi có event vượt cửa sổ hoặc khi flush; nhóm im lặng không tự hết hạn theo thời gian thực.
+- Alert Repository là JSONL append-only; query IP so khớp chuỗi chuẩn hóa, chưa hỗ trợ CIDR trong tiêu chí query. Time series report chỉ gồm bucket có dữ liệu.
+- Chưa có dashboard web, SIEM integration hay tự động block traffic.
 
 ## Sử dụng AI
 
 **Công cụ:** OpenAI Codex. **Mục đích:** hỗ trợ triển khai, rà soát, kiểm thử và viết tài liệu.
 
-Các phần có AI hỗ trợ gồm application detector và parser HTTP/DNS/SMTP, bảo toàn raw/MIME, tích hợp pipeline, JSONL writer và timestamp, xử lý lỗi, Decoder, Preprocessor, Flow Tracker, Core Engine (context, rule loader/parser/validator/indexer, matching, evaluation, detection), script/báo cáo kiểm thử và README. Người thực hiện cần kiểm tra, hiểu và giải thích được mã nguồn đã nộp.
+Các phần có AI hỗ trợ gồm application detector và parser HTTP/DNS/SMTP, bảo toàn raw/MIME, tích hợp pipeline, JSONL writer và timestamp, xử lý lỗi, Decoder, Preprocessor, Flow Tracker, Core Engine (context, rule loader/parser/validator/indexer, matching, evaluation, detection), Alert Module (config, manager, repository, exporter), Report Module (generator, text/JSON), script/báo cáo kiểm thử và README. Người thực hiện cần kiểm tra, hiểu và giải thích được mã nguồn đã nộp.
